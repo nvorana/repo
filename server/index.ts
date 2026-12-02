@@ -169,8 +169,11 @@ function viewAsTarget(req: express.Request): User | null {
   const raw = typeof req.query.viewAs === "string" ? req.query.viewAs.trim() : "";
   if (!raw) return null;
   const actorId = userIdFromRequest(req);
-  const actor = actorId ? users.getById(actorId) : null;
+  const actor = actorId ? users.getActiveById(actorId) : null;
   if (!actor || actor.role !== "manager") return null;
+  // The TARGET may be switched off — a manager still needs to look back over a
+  // departed rep's calls. It is the ACTOR who must still be allowed in, and
+  // view-as is read-only regardless.
   const target = users.getById(raw);
   if (!target || target.id === actor.id) return null;
   if (!managerCanSee({ repId: target.id }, actor)) return null;
@@ -188,7 +191,10 @@ function currentUser(req: express.Request): User | null {
   const target = viewAsTarget(req);
   if (target) return target;
   const id = userIdFromRequest(req);
-  return id ? users.getById(id) : null;
+  // getActiveById, not getById: a session cookie is signed and lasts 30 days
+  // with no server-side revocation, so this is the only thing that stops a
+  // switched-off account's existing cookie.
+  return id ? users.getActiveById(id) : null;
 }
 
 function roleOf(req: express.Request): Role {
@@ -420,6 +426,26 @@ app.post("/api/users/:id/password", requireManager, (req, res) => {
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : "Could not set password" });
+  }
+});
+
+// Switching an account off is what you want when someone leaves: access ends
+// immediately, and their calls, scores and coaching history stay exactly where
+// they are. Deleting the account would orphan all of it.
+app.post("/api/users/:id/disabled", requireManager, (req, res) => {
+  const id = String(req.params.id);
+  const off = req.body?.disabled !== false;
+  const me = currentUser(req);
+  if (off && me?.id === id) {
+    return res.status(400).json({ error: "You can't switch off your own account." });
+  }
+  try {
+    const u = off ? users.disable(id) : users.enable(id);
+    console.log(`${off ? "Disabled" : "Re-enabled"} the ${u.role} account for ${u.name}`);
+    res.json(toPublic(u));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Could not update the account";
+    res.status(msg === "User not found" ? 404 : 400).json({ error: msg });
   }
 });
 

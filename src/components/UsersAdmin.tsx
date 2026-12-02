@@ -3,6 +3,7 @@ import {
   createUser,
   deleteUser,
   deleteUserAvatar,
+  setUserDisabled,
   listUsers,
   resetUserPassword,
   uploadUserAvatar,
@@ -85,8 +86,35 @@ export function UsersAdmin() {
     }
   }
 
+  // What you want when someone leaves. Their calls, scores and coaching
+  // history stay; only the way in closes.
+  async function toggleAccess(u: AppUser) {
+    const off = !u.disabledAt;
+    const msg = off
+      ? `Switch off ${u.name}'s access?
+
+They won't be able to sign in, and any session they already have open stops working straight away.
+
+Every call, score and coaching note of theirs is kept, and you can switch them back on any time.`
+      : `Switch ${u.name}'s access back on? Their old password will work again.`;
+    if (!window.confirm(msg)) return;
+    try {
+      await setUserDisabled(u.id, off);
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change access");
+    }
+  }
+
   async function remove(u: AppUser) {
-    if (!window.confirm(`Remove ${u.name}? They will no longer be able to log in.`)) return;
+    if (
+      !window.confirm(
+        `Delete ${u.name}'s account for good?
+
+This cannot be undone. If they have simply left the team, use "Switch off access" instead — that keeps their record while closing the way in.`,
+      )
+    )
+      return;
     try {
       await deleteUser(u.id);
       refresh();
@@ -187,6 +215,11 @@ export function UsersAdmin() {
               >
                 {u.role === "manager" ? "Sales head" : "Salesperson"}
               </span>
+              {u.disabledAt && (
+                <span className="badge badge-sm badge-warning" title={`Access switched off on ${u.disabledAt.slice(0, 10)}`}>
+                  No access
+                </span>
+              )}
               <div className="ml-auto flex flex-wrap justify-end gap-2">
                 <label className="btn btn-ghost btn-xs">
                   {u.hasAvatar ? "Change photo" : "Add photo"}
@@ -207,6 +240,12 @@ export function UsersAdmin() {
                 )}
                 <button onClick={() => void resetPassword(u)} className="btn btn-ghost btn-xs">
                   Reset password
+                </button>
+                <button
+                  onClick={() => void toggleAccess(u)}
+                  className={`btn btn-xs ${u.disabledAt ? "btn-ghost" : "btn-ghost text-warning"}`}
+                >
+                  {u.disabledAt ? "Restore access" : "Switch off access"}
                 </button>
                 <button onClick={() => void remove(u)} className="btn btn-ghost btn-xs text-error">
                   Remove

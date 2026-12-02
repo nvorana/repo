@@ -243,6 +243,8 @@ export interface AppUser {
   role: Role;
   createdAt: string;
   hasAvatar?: boolean;
+  /** Set when the account has been switched off; they can no longer sign in. */
+  disabledAt?: string;
 }
 
 export function listUsers(): Promise<AppUser[]> {
@@ -270,6 +272,16 @@ export async function resetUserPassword(id: string, password: string): Promise<v
     body: JSON.stringify({ password }),
   });
   await json(res);
+}
+
+/** Switch an account off (or back on) without touching anything it owns. */
+export async function setUserDisabled(id: string, disabled: boolean): Promise<AppUser> {
+  const res = await api(`/api/users/${id}/disabled`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ disabled }),
+  });
+  return json<AppUser>(res);
 }
 
 export async function deleteUser(id: string): Promise<void> {

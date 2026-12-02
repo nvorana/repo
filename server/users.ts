@@ -18,6 +18,15 @@ export interface User {
   resetHash?: string;
   /** Epoch ms after which the outstanding reset token stops working. */
   resetExpiresAt?: number;
+  /**
+   * When the account was switched off (ISO). Set for someone who has left: the
+   * record and everything attached to it stays, but every way in is closed.
+   *
+   * Deliberately NOT a deletion. Their calls, scores and coaching history are
+   * part of the team's record, and the id on each of those calls has to keep
+   * resolving to a name.
+   */
+  disabledAt?: string;
 }
 
 /** User as exposed to the client — never includes the password material. */
@@ -28,6 +37,8 @@ export interface PublicUser {
   role: Role;
   createdAt: string;
   hasAvatar: boolean;
+  /** Present only for a switched-off account. */
+  disabledAt?: string;
 }
 
 /** Reset links are short-lived: long enough to walk to your inbox, not much more. */
@@ -51,6 +62,7 @@ export function toPublic(u: User): PublicUser {
     role: u.role,
     createdAt: u.createdAt,
     hasAvatar: Boolean(u.avatarExt),
+    ...(u.disabledAt ? { disabledAt: u.disabledAt } : {}),
   };
 }
 
@@ -109,8 +121,23 @@ export class UserStore {
       .map(toPublic);
   }
 
+  /** The record, switched off or not. For display and for resolving old calls. */
   getById(id: string): User | null {
     return this.users.find((u) => u.id === id) ?? null;
+  }
+
+  /**
+   * The record ONLY if the account may still act. Every authentication path
+   * goes through this, not getById.
+   *
+   * It matters most for the session cookie: that cookie is signed and good for
+   * 30 days, and nothing else on the server can revoke it. Without this check,
+   * switching an account off would leave whoever already held a cookie signed
+   * in for up to a month.
+   */
+  getActiveById(id: string): User | null {
+    const u = this.getById(id);
+    return u && !u.disabledAt ? u : null;
   }
 
   getByEmail(email: string): User | null {
@@ -122,6 +149,12 @@ export class UserStore {
   verify(email: string, password: string): User | null {
     const u = this.getByEmail(email);
     if (!u) return null;
+    // Still hash before returning, so a switched-off account cannot be told
+    // apart from a wrong password by how long the answer takes.
+    if (u.disabledAt) {
+      hashPassword(password, u.salt);
+      return null;
+    }
     const candidate = hashPassword(password, u.salt);
     const a = Buffer.from(candidate, "hex");
     const b = Buffer.from(u.hash, "hex");
@@ -174,7 +207,10 @@ export class UserStore {
    */
   createResetToken(email: string): { user: User; token: string } | null {
     const u = this.getByEmail(email);
-    if (!u) return null;
+    // A switched-off account gets no reset link. Otherwise "remove their
+    // access" would last exactly as long as it took them to click Forgot
+    // password, and their own inbox is all they would need.
+    if (!u || u.disabledAt) return null;
     const token = crypto.randomBytes(32).toString("base64url");
     u.resetHash = sha256(token);
     u.resetExpiresAt = Date.now() + RESET_TTL_MS;
@@ -222,10 +258,43 @@ export class UserStore {
     this.save();
   }
 
+  /**
+   * Switch an account off, keeping everything it owns. Any live session stops
+   * working on the next request, and any outstanding reset link dies with it.
+   */
+  disable(id: string): User {
+    const u = this.getById(id);
+    if (!u) throw new Error("User not found");
+    if (u.disabledAt) return u;
+    if (u.role === "manager" && this.activeManagers().length <= 1) {
+      throw new Error("Can't switch off the last manager account — no one could administer the app.");
+    }
+    u.disabledAt = new Date().toISOString();
+    delete u.resetHash;
+    delete u.resetExpiresAt;
+    this.save();
+    return u;
+  }
+
+  /** Switch an account back on. The password is unchanged — it still works. */
+  enable(id: string): User {
+    const u = this.getById(id);
+    if (!u) throw new Error("User not found");
+    delete u.disabledAt;
+    this.save();
+    return u;
+  }
+
+  private activeManagers(): User[] {
+    return this.users.filter((u) => u.role === "manager" && !u.disabledAt);
+  }
+
   remove(id: string): void {
     const u = this.getById(id);
     if (!u) return;
-    if (u.role === "manager" && this.users.filter((x) => x.role === "manager").length <= 1) {
+    // Counts ACTIVE managers: a switched-off one cannot administer anything,
+    // so it must not be what keeps this guard satisfied.
+    if (u.role === "manager" && this.activeManagers().length <= 1 && !u.disabledAt) {
       throw new Error("Can't remove the last manager account");
     }
     this.users = this.users.filter((x) => x.id !== id);
